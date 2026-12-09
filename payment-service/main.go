@@ -22,7 +22,7 @@ import (
 const (
 	shutdownTimeout = 10 * time.Second
 	consumerGroupID = "payment-service"
-	topicPartitions = 3
+	topicPartitions = outbox.DefaultPartitions
 )
 
 func main() {
@@ -69,6 +69,11 @@ func main() {
 	}
 
 	if err := outbox.EnsureTopic(ctx, kafkaBrokers, paymentRefundedType, topicPartitions); err != nil {
+		log.Fatalf("payment-service: %v", err)
+	}
+	// Topics this service consumes must exist before its consumers join,
+	// otherwise the group is assigned no partitions and never rebalances.
+	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCreatedTopic, outbox.OrderCreatedPartitions); err != nil {
 		log.Fatalf("payment-service: %v", err)
 	}
 	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCancelledTopic, topicPartitions); err != nil {

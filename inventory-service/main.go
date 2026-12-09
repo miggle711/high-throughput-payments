@@ -55,6 +55,17 @@ func main() {
 		log.Fatalf("inventory-service: %v", err)
 	}
 
+	// Topics this service consumes must exist before its consumers join,
+	// otherwise the group is assigned no partitions and never rebalances.
+	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCreatedTopic, outbox.OrderCreatedPartitions); err != nil {
+		log.Fatalf("inventory-service: %v", err)
+	}
+	for _, topic := range []string{orderCancelledTopic, paymentFailedTopic} {
+		if err := outbox.EnsureTopic(ctx, kafkaBrokers, topic, outbox.DefaultPartitions); err != nil {
+			log.Fatalf("inventory-service: %v", err)
+		}
+	}
+
 	for _, topic := range []string{orderCreatedTopic, orderCancelledTopic, paymentFailedTopic} {
 		if err := outbox.EnsureTopic(ctx, kafkaBrokers, appkafka.DeadLetterTopic(topic, consumerGroupID), 1); err != nil {
 			log.Fatalf("inventory-service: %v", err)

@@ -7,6 +7,14 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
+const (
+	// OrderCreatedPartitions caps how many Payment Service instances can
+	// charge in parallel, since a partition has one consumer per group.
+	// EnsureTopic does not resize an existing topic, see the README.
+	OrderCreatedPartitions = 12
+	DefaultPartitions      = 3
+)
+
 // EnsureTopic creates topic if it doesn't already exist. Kafka topic
 // creation is idempotent, so calling CreateTopics on an existing topic does
 // nothing and returns no error. Safe to call on every startup.

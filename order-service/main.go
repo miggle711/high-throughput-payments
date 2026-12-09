@@ -16,10 +16,6 @@ import (
 
 const (
 	shutdownTimeout = 10 * time.Second
-	// orderCreatedPartitions caps how many Payment Service instances can
-	// charge in parallel, since a partition has one consumer per group.
-	// EnsureTopic does not resize an existing topic, see the README.
-	orderCreatedPartitions = 12
 )
 
 func main() {
@@ -42,10 +38,10 @@ func main() {
 	orderHandler := NewOrderHandler(ordersRepo, outboxRepo)
 
 	kafkaBrokers := strings.Split(envOr("KAFKA_BROKERS", "localhost:9092"), ",")
-	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCreatedTopic, orderCreatedPartitions); err != nil {
+	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCreatedTopic, outbox.OrderCreatedPartitions); err != nil {
 		log.Fatalf("order-service: %v", err)
 	}
-	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCancelledTopic, 3); err != nil {
+	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCancelledTopic, outbox.DefaultPartitions); err != nil {
 		log.Fatalf("order-service: %v", err)
 	}
 
