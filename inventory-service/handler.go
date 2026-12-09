@@ -12,6 +12,7 @@ import (
 	"github.com/segmentio/kafka-go"
 
 	"github.com/mvar0010/high-throughput-payments/internal/db"
+	appkafka "github.com/mvar0010/high-throughput-payments/internal/kafka"
 )
 
 const (
@@ -63,12 +64,12 @@ func NewInventoryHandler(pool *pgxpool.Pool, products *db.ProductsRepo, processe
 func (h *InventoryHandler) HandleOrderCreated(ctx context.Context, msg kafka.Message) error {
 	var event orderCreatedEvent
 	if err := json.Unmarshal(msg.Value, &event); err != nil {
-		return fmt.Errorf("inventory_handler: unmarshal order.created: %w", err)
+		return appkafka.Permanent(fmt.Errorf("inventory_handler: unmarshal order.created: %w", err))
 	}
 
 	orderID, err := uuid.Parse(event.OrderID)
 	if err != nil {
-		return fmt.Errorf("inventory_handler: invalid order_id: %w", err)
+		return appkafka.Permanent(fmt.Errorf("inventory_handler: invalid order_id: %w", err))
 	}
 
 	tx, err := h.pool.Begin(ctx)
@@ -117,12 +118,12 @@ func (h *InventoryHandler) HandleCompensation(eventType string) func(ctx context
 	return func(ctx context.Context, msg kafka.Message) error {
 		var event compensationEvent
 		if err := json.Unmarshal(msg.Value, &event); err != nil {
-			return fmt.Errorf("inventory_handler: unmarshal %s: %w", eventType, err)
+			return appkafka.Permanent(fmt.Errorf("inventory_handler: unmarshal %s: %w", eventType, err))
 		}
 
 		orderID, err := uuid.Parse(event.OrderID)
 		if err != nil {
-			return fmt.Errorf("inventory_handler: invalid order_id: %w", err)
+			return appkafka.Permanent(fmt.Errorf("inventory_handler: invalid order_id: %w", err))
 		}
 
 		tx, err := h.pool.Begin(ctx)
