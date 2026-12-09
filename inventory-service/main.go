@@ -55,6 +55,12 @@ func main() {
 		log.Fatalf("inventory-service: %v", err)
 	}
 
+	for _, topic := range []string{orderCreatedTopic, orderCancelledTopic, paymentFailedTopic} {
+		if err := outbox.EnsureTopic(ctx, kafkaBrokers, appkafka.DeadLetterTopic(topic, consumerGroupID), 1); err != nil {
+			log.Fatalf("inventory-service: %v", err)
+		}
+	}
+
 	relay := outbox.NewRelay(outboxRepo, kafkaBrokers)
 	go relay.Run(ctx)
 

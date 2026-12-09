@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mvar0010/high-throughput-payments/internal/db"
+	appkafka "github.com/mvar0010/high-throughput-payments/internal/kafka"
 	"github.com/mvar0010/high-throughput-payments/internal/resilientstripe"
 )
 
@@ -52,12 +53,12 @@ func NewPaymentHandler(pool *pgxpool.Pool, payments *db.PaymentsRepo, processedE
 func (h *PaymentHandler) HandleOrderCreated(ctx context.Context, msg kafka.Message) error {
 	var event orderCreatedEvent
 	if err := json.Unmarshal(msg.Value, &event); err != nil {
-		return fmt.Errorf("payment_handler: unmarshal order.created: %w", err)
+		return appkafka.Permanent(fmt.Errorf("payment_handler: unmarshal order.created: %w", err))
 	}
 
 	orderID, err := uuid.Parse(event.OrderID)
 	if err != nil {
-		return fmt.Errorf("payment_handler: invalid order_id: %w", err)
+		return appkafka.Permanent(fmt.Errorf("payment_handler: invalid order_id: %w", err))
 	}
 
 	tx, err := h.pool.Begin(ctx)
@@ -154,11 +155,11 @@ type orderCancelledEvent struct {
 func (h *PaymentHandler) HandleOrderCancelled(ctx context.Context, msg kafka.Message) error {
 	var event orderCancelledEvent
 	if err := json.Unmarshal(msg.Value, &event); err != nil {
-		return fmt.Errorf("payment_handler: unmarshal order.cancelled: %w", err)
+		return appkafka.Permanent(fmt.Errorf("payment_handler: unmarshal order.cancelled: %w", err))
 	}
 	orderID, err := uuid.Parse(event.OrderID)
 	if err != nil {
-		return fmt.Errorf("payment_handler: invalid order_id: %w", err)
+		return appkafka.Permanent(fmt.Errorf("payment_handler: invalid order_id: %w", err))
 	}
 
 	tx, err := h.pool.Begin(ctx)
