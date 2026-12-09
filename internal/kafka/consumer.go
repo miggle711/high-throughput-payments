@@ -42,6 +42,13 @@ type messageWriter interface {
 	Close() error
 }
 
+// DeadLetterTopic names the dead letter topic for a topic and consumer
+// group, one per group since groups fail independently. Services create it
+// at startup.
+func DeadLetterTopic(topic, groupID string) string {
+	return topic + "." + groupID + ".dlq"
+}
+
 type Consumer struct {
 	reader     messageReader
 	deadLetter messageWriter
@@ -55,11 +62,9 @@ func NewConsumer(brokers []string, topic, groupID string, handler Handler) *Cons
 		Topic:   topic,
 		GroupID: groupID, // consumer group: partitions are balanced across instances sharing this ID
 	})
-	// One dead letter topic per group, since groups fail independently.
 	deadLetter := &kafka.Writer{
-		Addr:                   kafka.TCP(brokers...),
-		Topic:                  topic + "." + groupID + ".dlq",
-		AllowAutoTopicCreation: true,
+		Addr:  kafka.TCP(brokers...),
+		Topic: DeadLetterTopic(topic, groupID),
 	}
 	return &Consumer{reader: reader, deadLetter: deadLetter, handler: handler, backoff: initialBackoff}
 }
