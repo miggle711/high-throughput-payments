@@ -22,7 +22,7 @@ import (
 const (
 	shutdownTimeout = 10 * time.Second
 	consumerGroupID = "payment-service"
-	topicPartitions = 3
+	topicPartitions = outbox.DefaultPartitions
 )
 
 func main() {
@@ -71,24 +71,12 @@ func main() {
 	if err := outbox.EnsureTopic(ctx, kafkaBrokers, paymentRefundedType, topicPartitions); err != nil {
 		log.Fatalf("payment-service: %v", err)
 	}
-	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCancelledTopic, topicPartitions); err != nil {
-		log.Fatalf("payment-service: %v", err)
-	}
-
-	for _, topic := range []string{orderCreatedTopic, orderCancelledTopic} {
-		if err := outbox.EnsureTopic(ctx, kafkaBrokers, appkafka.DeadLetterTopic(topic, consumerGroupID), 1); err != nil {
-			log.Fatalf("payment-service: %v", err)
-		}
-	}
-
 	relay := outbox.NewRelay(outboxRepo, kafkaBrokers)
 	go relay.Run(ctx)
 
-	consumer := appkafka.NewConsumer(kafkaBrokers, orderCreatedTopic, consumerGroupID, paymentHandler.HandleOrderCreated)
-	go consumer.Run(ctx)
-
-	orderCancelledConsumer := appkafka.NewConsumer(kafkaBrokers, orderCancelledTopic, consumerGroupID, paymentHandler.HandleOrderCancelled)
-	go orderCancelledConsumer.Run(ctx)
+	if err := appkafka.Start(ctx, kafkaBrokers, consumerGroupID, subscriptions(paymentHandler)); err != nil {
+		log.Fatalf("payment-service: %v", err)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", healthHandler)
@@ -110,6 +98,15 @@ func main() {
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("payment-service: shutdown: %v", err)
+	}
+}
+
+// subscriptions lists every topic Payment Service consumes. appkafka.Start
+// creates each one before its consumer joins.
+func subscriptions(h *PaymentHandler) []appkafka.Subscription {
+	return []appkafka.Subscription{
+		{Topic: orderCreatedTopic, Partitions: outbox.OrderCreatedPartitions, Handler: h.HandleOrderCreated},
+		{Topic: orderCancelledTopic, Partitions: outbox.DefaultPartitions, Handler: h.HandleOrderCancelled},
 	}
 }
 
