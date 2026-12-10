@@ -1,0 +1,2 @@
+# Load-test reports are generated HTML; keep them out of the language stats.
+loadtest/results/*.html linguist-generated
