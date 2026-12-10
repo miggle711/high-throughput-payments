@@ -35,7 +35,7 @@ func main() {
 
 	ordersRepo := db.NewOrdersRepo(pool)
 	outboxRepo := db.NewOutboxRepo(pool)
-	orderHandler := NewOrderHandler(ordersRepo, outboxRepo)
+	orderHandler := NewOrderHandler(ordersRepo, outboxRepo, db.NewPricesRepo())
 
 	kafkaBrokers := strings.Split(envOr("KAFKA_BROKERS", "localhost:9092"), ",")
 	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCreatedTopic, outbox.OrderCreatedPartitions); err != nil {

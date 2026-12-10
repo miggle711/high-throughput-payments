@@ -35,11 +35,10 @@ class OrderUser(HttpUser):
     def create_order(self):
         user_id = random.randint(1, 10000)
         product_id = random.choice(PRODUCTS)
-        amount = random.randint(100, 200000)
 
         with self.client.post(
             "/orders",
-            json={"user_id": user_id, "product_id": product_id, "amount": amount},
+            json={"user_id": user_id, "product_id": product_id},
             catch_response=True,
         ) as response:
             if response.status_code != 201:

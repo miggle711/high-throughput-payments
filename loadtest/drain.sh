@@ -23,7 +23,7 @@ if ! curl -sf localhost:8080/health >/dev/null; then
 fi
 
 seq "$N" | xargs -P 20 -I{} curl -s -o /dev/null -X POST localhost:8080/orders \
-  -H 'Content-Type: application/json' -d '{"user_id":1,"product_id":"iphone","amount":999}'
+  -H 'Content-Type: application/json' -d '{"user_id":1,"product_id":"iphone"}'
 while [ "$(psql -tA "$DB" -c "select count(*) from outbox_events where published_at is null")" != "0" ]; do sleep 1; done
 
 PIDS=()

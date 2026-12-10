@@ -14,7 +14,7 @@ kubectl -n payments wait --for=delete pod -l app=payment-service --timeout=60s >
 $PSQL -c "TRUNCATE payments, processed_events, outbox_events, orders, cancelled_orders" -c "UPDATE products SET stock=100000" >/dev/null
 
 seq "$N" | xargs -P 20 -I{} curl -s -o /dev/null -X POST localhost:18080/orders \
-  -H 'Content-Type: application/json' -d '{"user_id":1,"product_id":"iphone","amount":999}'
+  -H 'Content-Type: application/json' -d '{"user_id":1,"product_id":"iphone"}'
 while [ "$($PSQL -c "select count(*) from outbox_events where published_at is null")" != "0" ]; do sleep 1; done
 
 START=$(date +%s)
