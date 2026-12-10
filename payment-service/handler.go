@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/segmentio/kafka-go"
-	"github.com/sony/gobreaker/v2"
+	"github.com/stripe/stripe-go/v83"
 
 	"github.com/google/uuid"
 
@@ -30,12 +30,17 @@ type orderCreatedEvent struct {
 	Amount    int64  `json:"amount"`
 }
 
+// charger is the part of the resilient Stripe client used for charging.
+type charger interface {
+	CreateAndConfirmPaymentIntent(ctx context.Context, amountCents int64, orderID string) (*stripe.PaymentIntent, error)
+}
+
 type PaymentHandler struct {
 	pool            *pgxpool.Pool
 	payments        *db.PaymentsRepo
 	processedEvents *db.ProcessedEventsRepo
 	outbox          *db.OutboxRepo
-	stripe          *resilientstripe.Client
+	stripe          charger
 	refunder        *refunder
 	consumerGroupID string
 }
@@ -96,22 +101,23 @@ func (h *PaymentHandler) HandleOrderCreated(ctx context.Context, msg kafka.Messa
 	}
 
 	pi, stripeErr := h.stripe.CreateAndConfirmPaymentIntent(ctx, event.Amount, event.OrderID)
-	if errors.Is(stripeErr, gobreaker.ErrOpenState) {
-		// The circuit is open, so this charge was never actually attempted,
-		// Stripe is presumed down, not this specific card declined. Return
-		// an error rather than commit: the transaction (including
-		// MarkProcessed above) rolls back, the offset is not committed, and
-		// Kafka redelivers this order once the consumer catches up, by
-		// which point the breaker may have closed again.
-		return fmt.Errorf("payment_handler: circuit open for order %s: %w", event.OrderID, stripeErr)
+	if stripeErr != nil && !resilientstripe.IsFinal(stripeErr) {
+		// Stripe's answer is unknown: an outage, a timeout, an open circuit,
+		// or our own credentials being rejected. Failing the order would be
+		// wrong, so return an error. The transaction (including
+		// MarkProcessed above) rolls back and the consumer retries the same
+		// message. The charge uses an idempotency key, so a retry after a
+		// timeout cannot charge twice.
+		if resilientstripe.IsOperatorError(stripeErr) {
+			log.Printf("payment: ACTION NEEDED: Stripe rejected our credentials, check STRIPE_SECRET_KEY and its permissions. Order %s is waiting: %v", event.OrderID, stripeErr)
+		}
+		return fmt.Errorf("payment_handler: stripe unavailable for order %s, will retry: %w", event.OrderID, stripeErr)
 	}
 	if stripeErr != nil {
-		// Retries have been exhausted inside resilientstripe and the
-		// circuit is still closed, so Stripe was actually reachable and
-		// this is a final outcome (e.g. a real decline), not a transient
-		// error. Record it and publish payment.failed so the rest of the
-		// system reacts consistently, the same as an explicit decline.
-		log.Printf("payment: stripe call failed for order %s after retries: %v", event.OrderID, stripeErr)
+		// A card decline, or a request Stripe rejects as invalid for this
+		// order. Retrying cannot change it, so record it and publish
+		// payment.failed so the rest of the system reacts consistently.
+		log.Printf("payment: stripe refused order %s: %v", event.OrderID, stripeErr)
 
 		if err := h.outbox.Insert(ctx, tx, paymentFailedType, event.OrderID, paymentFailedType, paymentEvent{OrderID: event.OrderID, ProductID: event.ProductID}); err != nil {
 			return fmt.Errorf("payment_handler: insert payment.failed outbox event: %w", err)

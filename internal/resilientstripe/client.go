@@ -55,6 +55,8 @@ func New(client stripeClient) *Client {
 	}
 	refundSettings := settings
 	refundSettings.Name = "stripe-refund"
+	// A decline means Stripe answered, so it must not count toward opening.
+	settings.IsSuccessful = func(err error) bool { return err == nil || IsFinal(err) }
 	return &Client{
 		inner:         client,
 		breaker:       gobreaker.NewCircuitBreaker[*stripe.PaymentIntent](settings),
@@ -64,7 +66,8 @@ func New(client stripeClient) *Client {
 
 // CreateAndConfirmPaymentIntent runs the same call as stripeclient.Client,
 // but the whole retry sequence below is counted by the circuit breaker as
-// a single success or failure. This keeps transient blips, which retry
+// a single success or failure. Final errors (see IsFinal) are returned at
+// once, without retries, and do not count as failures. This keeps transient blips, which retry
 // already absorbs, from tripping the breaker on their own; the breaker
 // only reacts to sustained failure across full retry sequences.
 func (c *Client) CreateAndConfirmPaymentIntent(ctx context.Context, amountCents int64, orderID string) (*stripe.PaymentIntent, error) {
@@ -74,6 +77,8 @@ func (c *Client) CreateAndConfirmPaymentIntent(ctx context.Context, amountCents 
 				return c.inner.CreateAndConfirmPaymentIntent(ctx, amountCents, orderID)
 			},
 			retry.Context(ctx),
+			retry.LastErrorOnly(true),
+			retry.RetryIf(func(err error) bool { return !IsFinal(err) }),
 			retry.Attempts(uint(len(retryDelays))),
 			retry.DelayType(func(n uint, _ error, _ *retry.Config) time.Duration {
 				return retryDelays[n]
