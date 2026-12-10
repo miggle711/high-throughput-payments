@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/stripe/stripe-go/v83"
 	"github.com/stripe/stripe-go/v83/webhook"
 
@@ -89,8 +90,36 @@ func (h *WebhookHandler) HandleStripeWebhook(w http.ResponseWriter, r *http.Requ
 	}
 	defer tx.Rollback(ctx)
 
+	// The charge handler holds this order's lock from before the Stripe call
+	// until its payment row commits. Taking it here makes a webhook that
+	// arrives first wait for that row instead of missing it.
+	metaOrderID, hasOrder := orderIDFromMetadata(&pi)
+	if hasOrder {
+		if err := h.payments.LockOrder(ctx, tx, metaOrderID); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to process webhook")
+			return
+		}
+	}
+
 	orderID, productID, err := h.payments.UpdateStatusByIntentID(ctx, tx, pi.ID, status)
 	if errors.Is(err, db.ErrPaymentNotFound) {
+		if hasOrder {
+			charged, err := h.processedEvents.IsProcessed(ctx, tx, metaOrderID, orderCreatedTopic, consumerGroupID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to process webhook")
+				return
+			}
+			if !charged {
+				// Stripe accepted the charge but the handler rolled back before
+				// recording it. Its retry gets the same PaymentIntent back and
+				// records it, so ask Stripe to deliver this webhook again.
+				log.Printf("payment: webhook for order %s arrived before its payment was recorded, asking Stripe to retry", metaOrderID)
+				writeError(w, http.StatusServiceUnavailable, "payment not recorded yet")
+				return
+			}
+		}
+		// A decline (recorded as payment.failed without a payment row) or a
+		// PaymentIntent this service did not create.
 		log.Printf("payment: webhook for unknown payment intent %s, ignoring", pi.ID)
 		w.WriteHeader(http.StatusOK)
 		return
@@ -148,6 +177,13 @@ func (h *WebhookHandler) HandleStripeWebhook(w http.ResponseWriter, r *http.Requ
 
 	log.Printf("payment: order %s payment %s", orderID, status)
 	w.WriteHeader(http.StatusOK)
+}
+
+// orderIDFromMetadata returns the order a PaymentIntent was created for,
+// from the order_id metadata stripeclient sets on every charge.
+func orderIDFromMetadata(pi *stripe.PaymentIntent) (uuid.UUID, bool) {
+	id, err := uuid.Parse(pi.Metadata["order_id"])
+	return id, err == nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

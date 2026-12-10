@@ -33,3 +33,18 @@ func (r *ProcessedEventsRepo) MarkProcessed(ctx context.Context, tx pgx.Tx, orde
 	}
 	return tag.RowsAffected() > 0, nil
 }
+
+// IsProcessed reports whether (orderID, eventType) is recorded for
+// consumerGroup, as seen by tx.
+func (r *ProcessedEventsRepo) IsProcessed(ctx context.Context, tx pgx.Tx, orderID uuid.UUID, eventType, consumerGroup string) (bool, error) {
+	const q = `
+		SELECT EXISTS (
+			SELECT 1 FROM processed_events
+			WHERE order_id = $1 AND event_type = $2 AND consumer_group = $3)`
+
+	var ok bool
+	if err := tx.QueryRow(ctx, q, orderID, eventType, consumerGroup).Scan(&ok); err != nil {
+		return false, fmt.Errorf("processed_events_repo: is_processed: %w", err)
+	}
+	return ok, nil
+}

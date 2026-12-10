@@ -141,6 +141,8 @@ The load test also revealed something interesting... the Payment Service is the 
 - **A service crashes mid-processing.** Kafka's offset is only committed after a message is handled or dead lettered, so a crash mid-message just means it gets redelivered on restart. A handler that fails without crashing retries the same message with backoff, and malformed messages go to a dead letter topic. Proven for real: restarting Inventory Service after adding the compensation consumer immediately caught up on a backlog of real `payment.failed` events from earlier testing that had never been consumed. Details in [PR #24](../../pull/24).
 - **Cancel an order while it's being charged.**  a customer could cancel while Payment Service was mid flight charging them, and the order ended up cancelled while the charge still went through. Fixed in [#23](../../issues/23): Payment Service now consumes `order.cancelled`, refunds through Stripe if the charge already landed (or when the webhook confirms it), skips the charge if the cancel came first, and publishes `payment.refunded`. Refunds use a Stripe idempotency key so redelivery never refunds twice. Covered by tests for all three orderings.
 
+- **Stripe's webhook arrives before the payment is recorded.** The charge handler holds a per order lock from before calling Stripe until its payment row commits, and the webhook takes the same lock, so it waits for the row instead of dropping the event. If the handler rolled back after Stripe accepted the charge, the webhook returns 503 so Stripe sends it again. Covered by tests.
+
 ## What's not done yet
 
 - Prometheus and Grafana dashboards
