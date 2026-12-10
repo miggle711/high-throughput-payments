@@ -86,18 +86,25 @@ func (f *fixture) sendSucceededWebhook(t *testing.T, intentID string) {
 
 func (f *fixture) sendWebhook(t *testing.T, eventType, intentID string) {
 	t.Helper()
+	if code := f.postWebhook(t, eventType, intentID, nil); code != http.StatusOK {
+		t.Fatalf("webhook status = %d", code)
+	}
+}
+
+// postWebhook sends a signed Stripe event and returns the response status.
+// metadata is the PaymentIntent's metadata, nil for none.
+func (f *fixture) postWebhook(t *testing.T, eventType, intentID string, metadata map[string]string) int {
+	t.Helper()
 	payload, _ := json.Marshal(map[string]any{
 		"id": "evt_" + uuid.NewString(), "object": "event", "type": eventType,
-		"data": map[string]any{"object": map[string]any{"id": intentID, "object": "payment_intent"}},
+		"data": map[string]any{"object": map[string]any{"id": intentID, "object": "payment_intent", "metadata": metadata}},
 	})
 	signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: payload, Secret: testWebhookSecret, Timestamp: time.Now()})
 	req := httptest.NewRequest(http.MethodPost, "/webhooks/stripe", bytes.NewReader(signed.Payload))
 	req.Header.Set("Stripe-Signature", signed.Header)
 	rec := httptest.NewRecorder()
 	f.webhook.HandleStripeWebhook(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("webhook status = %d, body %s", rec.Code, rec.Body.String())
-	}
+	return rec.Code
 }
 
 func (f *fixture) status(t *testing.T, orderID uuid.UUID) string {
