@@ -23,11 +23,15 @@ type fakeStripeClient struct {
 	calls         int64
 	failUntilCall int64
 	failing       atomic.Bool
+	err           error // returned on failure instead of errFakeStripeDown when set
 }
 
 func (f *fakeStripeClient) CreateAndConfirmPaymentIntent(ctx context.Context, amountCents int64, orderID string) (*stripe.PaymentIntent, error) {
 	n := atomic.AddInt64(&f.calls, 1)
 	if n <= f.failUntilCall || f.failing.Load() {
+		if f.err != nil {
+			return nil, f.err
+		}
 		return nil, errFakeStripeDown
 	}
 	return &stripe.PaymentIntent{ID: "pi_fake"}, nil
