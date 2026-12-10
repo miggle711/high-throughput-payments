@@ -55,34 +55,12 @@ func main() {
 		log.Fatalf("inventory-service: %v", err)
 	}
 
-	// Topics this service consumes must exist before its consumers join,
-	// otherwise the group is assigned no partitions and never rebalances.
-	if err := outbox.EnsureTopic(ctx, kafkaBrokers, orderCreatedTopic, outbox.OrderCreatedPartitions); err != nil {
-		log.Fatalf("inventory-service: %v", err)
-	}
-	for _, topic := range []string{orderCancelledTopic, paymentFailedTopic} {
-		if err := outbox.EnsureTopic(ctx, kafkaBrokers, topic, outbox.DefaultPartitions); err != nil {
-			log.Fatalf("inventory-service: %v", err)
-		}
-	}
-
-	for _, topic := range []string{orderCreatedTopic, orderCancelledTopic, paymentFailedTopic} {
-		if err := outbox.EnsureTopic(ctx, kafkaBrokers, appkafka.DeadLetterTopic(topic, consumerGroupID), 1); err != nil {
-			log.Fatalf("inventory-service: %v", err)
-		}
-	}
-
 	relay := outbox.NewRelay(outboxRepo, kafkaBrokers)
 	go relay.Run(ctx)
 
-	orderCreatedConsumer := appkafka.NewConsumer(kafkaBrokers, orderCreatedTopic, consumerGroupID, inventoryHandler.HandleOrderCreated)
-	go orderCreatedConsumer.Run(ctx)
-
-	orderCancelledConsumer := appkafka.NewConsumer(kafkaBrokers, orderCancelledTopic, consumerGroupID, inventoryHandler.HandleCompensation(orderCancelledTopic))
-	go orderCancelledConsumer.Run(ctx)
-
-	paymentFailedConsumer := appkafka.NewConsumer(kafkaBrokers, paymentFailedTopic, consumerGroupID, inventoryHandler.HandleCompensation(paymentFailedTopic))
-	go paymentFailedConsumer.Run(ctx)
+	if err := appkafka.Start(ctx, kafkaBrokers, consumerGroupID, subscriptions(inventoryHandler)); err != nil {
+		log.Fatalf("inventory-service: %v", err)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", healthHandler)
@@ -103,6 +81,16 @@ func main() {
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("inventory-service: shutdown: %v", err)
+	}
+}
+
+// subscriptions lists every topic Inventory Service consumes. appkafka.Start
+// creates each one before its consumer joins.
+func subscriptions(h *InventoryHandler) []appkafka.Subscription {
+	return []appkafka.Subscription{
+		{Topic: orderCreatedTopic, Partitions: outbox.OrderCreatedPartitions, Handler: h.HandleOrderCreated},
+		{Topic: orderCancelledTopic, Partitions: outbox.DefaultPartitions, Handler: h.HandleCompensation(orderCancelledTopic)},
+		{Topic: paymentFailedTopic, Partitions: outbox.DefaultPartitions, Handler: h.HandleCompensation(paymentFailedTopic)},
 	}
 }
 
