@@ -22,7 +22,7 @@ func (f *fixture) markCharged(t *testing.T, orderID uuid.UUID) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.NewProcessedEventsRepo().MarkProcessed(ctx, tx, orderID, orderCreatedTopic, consumerGroupID); err != nil {
+	if _, err := db.NewProcessedEventsRepo().MarkProcessed(ctx, tx, orderID, inventoryDeductedTopic, consumerGroupID); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -38,7 +38,7 @@ func TestWebhookBeforePaymentCommit_WaitsForIt(t *testing.T) {
 	ctx := context.Background()
 	orderID := uuid.New()
 
-	// Stand in for HandleOrderCreated: lock held, Stripe called, not committed.
+	// Stand in for HandleInventoryDeducted: lock held, Stripe called, not committed.
 	tx, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestWebhookBeforePaymentCommit_WaitsForIt(t *testing.T) {
 	if err := f.payments.Create(ctx, tx, p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.NewProcessedEventsRepo().MarkProcessed(ctx, tx, orderID, orderCreatedTopic, consumerGroupID); err != nil {
+	if _, err := db.NewProcessedEventsRepo().MarkProcessed(ctx, tx, orderID, inventoryDeductedTopic, consumerGroupID); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

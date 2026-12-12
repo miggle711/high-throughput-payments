@@ -105,7 +105,7 @@ func main() {
 // creates each one before its consumer joins.
 func subscriptions(h *PaymentHandler) []appkafka.Subscription {
 	return []appkafka.Subscription{
-		{Topic: orderCreatedTopic, Partitions: outbox.OrderCreatedPartitions, Handler: h.HandleOrderCreated},
+		{Topic: inventoryDeductedTopic, Partitions: outbox.InventoryDeductedPartitions, Handler: h.HandleInventoryDeducted},
 		{Topic: orderCancelledTopic, Partitions: outbox.DefaultPartitions, Handler: h.HandleOrderCancelled},
 	}
 }

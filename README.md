@@ -12,12 +12,11 @@ flowchart TD
     OrderSvc --> OrderDB[(Postgres:<br/>orders, outbox_events)]
     OrderSvc -->|publishes order.created| Kafka{{Kafka}}
 
-    Kafka --> InventorySvc[Inventory Service]
-    Kafka --> PaymentSvc[Payment Service]
-
-    InventorySvc -->|deducts stock| InventoryDB[(Postgres:<br/>products)]
+    Kafka -->|order.created| InventorySvc[Inventory Service]
+    InventorySvc -->|reserves stock| InventoryDB[(Postgres:<br/>products,<br/>stock_reservations)]
     InventorySvc -->|publishes| InvEvents[inventory.deducted<br/>or inventory.failed]
 
+    InvEvents -->|only inventory.deducted| PaymentSvc[Payment Service]
     PaymentSvc -->|charges the card| Stripe([Stripe])
     Stripe -->|webhook confirms outcome| PaymentSvc
     PaymentSvc -->|publishes| PayEvents[payment.completed<br/>or payment.failed]
@@ -26,7 +25,7 @@ flowchart TD
     Cancel([POST /orders/id/cancel]) -->|publishes order.cancelled| Kafka
     Kafka -.->|order.cancelled| InventorySvc
 
-    InventorySvc -->|restocks on failure or cancel| InventoryDB
+    InventorySvc -->|restocks, once, if it deducted| InventoryDB
 ```
 
 Order Service never waits on Kafka, Stripe, or anything downstream, it writes to Postgres and returns. Every write that also needs to tell another service about it goes through the transactional outbox pattern instead, so a service never talks to Kafka directly inside a request handler. Inventory Service listening for `payment.failed` and `order.cancelled` to restock automatically is the saga compensation piece, no central coordinator, each service just reacts to events on its own.
@@ -109,15 +108,17 @@ For webhooks, port forward `svc/payment-service` on 8082 and point `stripe liste
 
 **Order Service** takes the order, writes it to Postgres, and publishes `order.created`. It never waits on Kafka, Stripe, or anything else, the request returns as soon as Postgres commits.
 
-**Inventory Service** consumes `order.created` and deducts stock. It also consumes `payment.failed` and `order.cancelled` to put stock back, that's the saga compensation piece, no central coordinator, each service just reacts to events on its own.
+**Inventory Service** consumes `order.created`, deducts stock, and publishes `inventory.deducted` with the amount, or `inventory.failed` if there is none. It also consumes `payment.failed` and `order.cancelled` to put stock back, but only for an order that actually deducted it, and only once, that's the saga compensation piece, no central coordinator, each service just reacts to events on its own.
 
-**Payment Service** consumes `order.created`, creates a Stripe PaymentIntent, and waits for Stripe's webhook to actually confirm whether it worked. The webhook, not the synchronous API response, is the source of truth, and it's signature verified so nobody can fake a payment confirmation by hitting the endpoint directly.
+**Payment Service** consumes `inventory.deducted`, so an order without stock is never charged. It creates a Stripe PaymentIntent, and waits for Stripe's webhook to actually confirm whether it worked. The webhook, not the synchronous API response, is the source of truth, and it's signature verified so nobody can fake a payment confirmation by hitting the endpoint directly.
 
 ## Design decisions I made
 
 **The outbox pattern, everywhere.** Any time a service needs to write to its own database and also tell Kafka about it, those two things can't be one atomic operation over the network. So instead, the write and an "event to publish" row go into the same Postgres transaction, and a background relay goroutine picks up unpublished rows and sends them to Kafka, retrying forever if it needs to. Found and fixed a real bug here: multiple services' relays polling the same shared table raced and could publish the same event twice. Fixed with `SELECT ... FOR UPDATE SKIP LOCKED` so concurrent relays split the work instead of colliding.
 
 **The server sets the price.** `POST /orders` takes a product, not an amount. Order Service looks the price up in its own `prices` table and returns 404 for an unknown product, so a client cannot choose what it is charged. Prices live in Order Service rather than Inventory's `products` table to keep services out of each other's tables.
+
+**Reserve, then charge.** Payment Service charges on `inventory.deducted`, not `order.created`, so a customer is never charged for stock that does not exist. The alternative was charging in parallel and refunding on `inventory.failed`, which costs a refund and a window where the money is taken. Inventory records each deduction in `stock_reservations`, so a cancel restocks only an order that deducted, and a cancel that overtakes `order.created` stops the deduction. Payment's parallelism is now capped by the partitions of `inventory.deducted`, which is 12.
 
 **UUIDv7 for order IDs**, not sequential integers. Sequential IDs leak your order volume to anyone who's curious. UUIDv7 is unguessable but still roughly sorted by creation time, so you don't have to worry about the index fragmentation cost a fully random UUIDv4 would cost us.
 

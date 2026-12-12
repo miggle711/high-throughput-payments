@@ -48,17 +48,19 @@ Queued 180 orders with no Payment Service running, then started K instances in t
 | 1 | 175s | 66 |
 | 3 | 63s | 180 |
 
+Rerun after Payment Service moved to charging on `inventory.deducted` (#34), with Inventory Service running first and the backlog queued as `inventory.deducted` events on 12 partitions: 1 instance 154s (69 per minute), 3 instances 61s (174 per minute). Throughput is unchanged.
+
 - 3 instances gave 2.7x, short of 3x because of the consumer group rebalance when instances start.
 - All 180 orders got exactly one payment row, no duplicates.
 - Each instance handles one message at a time, so throughput is roughly instances divided by Stripe latency.
 - The ceiling is the partition count, since a partition has one consumer per group. Only 1 and 3 instances were measured, not 12.
 - Charges now carry a Stripe idempotency key (`charge-<order id>`), so a redelivery after a rebalance returns the original PaymentIntent instead of charging twice.
 - Run each instance with its own `PORT`. Webhooks can go to any instance since handling is stateless, and each instance has its own circuit breaker.
-- `EnsureTopic` does not resize an existing topic. To raise partitions on one that exists:
+- `EnsureTopic` does not resize an existing topic. To raise partitions on one that exists (Payment Service now scales on `inventory.deducted`, so raise that one):
 
 ```
 docker compose exec kafka /opt/kafka/bin/kafka-topics.sh \
-  --bootstrap-server localhost:19092 --alter --topic order.created --partitions 12
+  --bootstrap-server localhost:19092 --alter --topic inventory.deducted --partitions 12
 ```
 
 ### Same test on Kubernetes (kind)

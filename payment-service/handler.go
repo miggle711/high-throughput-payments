@@ -19,13 +19,18 @@ import (
 )
 
 const (
-	orderCreatedTopic   = "order.created"
-	orderCancelledTopic = "order.cancelled"
+	inventoryDeductedTopic = "inventory.deducted"
+	orderCancelledTopic    = "order.cancelled"
+
+	// legacyChargeTopic is what Payment Service charged on before it moved to
+	// inventory.deducted. Orders it handled must not be charged again.
+	legacyChargeTopic = "order.created"
 )
 
-type orderCreatedEvent struct {
+// inventoryDeductedEvent is what Payment Service charges on: stock is
+// already held, and the event carries the amount to charge.
+type inventoryDeductedEvent struct {
 	OrderID   string `json:"order_id"`
-	UserID    int64  `json:"user_id"`
 	ProductID string `json:"product_id"`
 	Amount    int64  `json:"amount"`
 }
@@ -49,16 +54,17 @@ func NewPaymentHandler(pool *pgxpool.Pool, payments *db.PaymentsRepo, processedE
 	return &PaymentHandler{pool: pool, payments: payments, processedEvents: processedEvents, outbox: outbox, stripe: stripe, refunder: &refunder{stripe: stripe, payments: payments, outbox: outbox}, consumerGroupID: consumerGroupID}
 }
 
-// HandleOrderCreated creates and confirms a Stripe PaymentIntent for the
-// order, then records it locally as pending. The actual outcome (succeeded
-// or failed) is only known once Stripe calls the webhook, so no
+// HandleInventoryDeducted creates and confirms a Stripe PaymentIntent for
+// the order, then records it locally as pending. It runs only once stock is
+// held, so an order without stock is never charged. The actual outcome
+// (succeeded or failed) is only known once Stripe calls the webhook, so no
 // payment.completed event is published from here. Safe to call more than
 // once for the same order since processedEvents.MarkProcessed skips any
 // order already handled.
-func (h *PaymentHandler) HandleOrderCreated(ctx context.Context, msg kafka.Message) error {
-	var event orderCreatedEvent
+func (h *PaymentHandler) HandleInventoryDeducted(ctx context.Context, msg kafka.Message) error {
+	var event inventoryDeductedEvent
 	if err := json.Unmarshal(msg.Value, &event); err != nil {
-		return appkafka.Permanent(fmt.Errorf("payment_handler: unmarshal order.created: %w", err))
+		return appkafka.Permanent(fmt.Errorf("payment_handler: unmarshal inventory.deducted: %w", err))
 	}
 
 	orderID, err := uuid.Parse(event.OrderID)
@@ -72,7 +78,7 @@ func (h *PaymentHandler) HandleOrderCreated(ctx context.Context, msg kafka.Messa
 	}
 	defer tx.Rollback(ctx)
 
-	isNew, err := h.processedEvents.MarkProcessed(ctx, tx, orderID, orderCreatedTopic, h.consumerGroupID)
+	isNew, err := h.processedEvents.MarkProcessed(ctx, tx, orderID, inventoryDeductedTopic, h.consumerGroupID)
 	if err != nil {
 		return fmt.Errorf("payment_handler: mark processed: %w", err)
 	}
@@ -98,6 +104,28 @@ func (h *PaymentHandler) HandleOrderCreated(ctx context.Context, msg kafka.Messa
 			return fmt.Errorf("payment_handler: commit: %w", err)
 		}
 		return nil
+	}
+
+	// A consumer group that subscribes to a topic starts from its first
+	// message, so the backlog of inventory.deducted replays orders the old
+	// handler already charged or declined. Skip them.
+	handled, err := h.processedEvents.IsProcessed(ctx, tx, orderID, legacyChargeTopic, h.consumerGroupID)
+	if err != nil {
+		return fmt.Errorf("payment_handler: %w", err)
+	}
+	if handled {
+		log.Printf("payment: order %s was handled before the move to inventory.deducted, skipping", event.OrderID)
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("payment_handler: commit: %w", err)
+		}
+		return nil
+	}
+
+	// Messages already on inventory.deducted when this consumer started were
+	// written before it carried an amount. Charging one would send Stripe a
+	// zero amount, so send it to the dead letter topic instead.
+	if event.Amount <= 0 {
+		return appkafka.Permanent(fmt.Errorf("payment_handler: inventory.deducted for order %s has no amount", event.OrderID))
 	}
 
 	pi, stripeErr := h.stripe.CreateAndConfirmPaymentIntent(ctx, event.Amount, event.OrderID)
@@ -155,7 +183,7 @@ type orderCancelledEvent struct {
 // already charged. It covers the ordering where the charge succeeded before
 // the cancel arrived. When the charge is still pending (webhook not yet
 // received), recording the cancel is enough: the webhook handler checks it
-// and refunds. When no payment exists yet, HandleOrderCreated sees the
+// and refunds. When no payment exists yet, HandleInventoryDeducted sees the
 // cancel and skips the charge. The advisory lock and payment row lock make
 // these three cases mutually exclusive.
 func (h *PaymentHandler) HandleOrderCancelled(ctx context.Context, msg kafka.Message) error {
