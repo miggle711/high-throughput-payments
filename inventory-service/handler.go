@@ -144,9 +144,10 @@ func (h *InventoryHandler) HandleOrderCreated(ctx context.Context, msg kafka.Mes
 // failed or was cancelled, and records an inventory.restocked outbox
 // event. It restocks only if the order deducted stock and has not been
 // restocked already, so an order that was out of stock, or that gets both
-// payment.failed and order.cancelled, never adds a unit that did not exist. eventType identifies which topic triggered this so the
-// idempotency key (order_id, event_type, consumer_group) is distinct per
-// topic, even though the handling logic is identical either way.
+// payment.failed and order.cancelled, never adds a unit that did not exist.
+// eventType identifies which topic triggered this so the idempotency key
+// (order_id, event_type, consumer_group) is distinct per topic, even though
+// the handling logic is identical either way.
 func (h *InventoryHandler) HandleCompensation(eventType string) func(ctx context.Context, msg kafka.Message) error {
 	return func(ctx context.Context, msg kafka.Message) error {
 		var event compensationEvent

@@ -52,8 +52,8 @@ func NewPaymentHandler(pool *pgxpool.Pool, payments *db.PaymentsRepo, processedE
 
 // HandleInventoryDeducted creates and confirms a Stripe PaymentIntent for
 // the order, then records it locally as pending. It runs only once stock is
-// held, so an order without stock is never charged. The actual outcome (succeeded
-// or failed) is only known once Stripe calls the webhook, so no
+// held, so an order without stock is never charged. The actual outcome
+// (succeeded or failed) is only known once Stripe calls the webhook, so no
 // payment.completed event is published from here. Safe to call more than
 // once for the same order since processedEvents.MarkProcessed skips any
 // order already handled.
