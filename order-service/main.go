@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mvar0010/high-throughput-payments/internal/db"
+	appkafka "github.com/mvar0010/high-throughput-payments/internal/kafka"
 	"github.com/mvar0010/high-throughput-payments/internal/outbox"
 )
 
@@ -47,6 +48,10 @@ func main() {
 
 	relay := outbox.NewRelay(outboxRepo, kafkaBrokers)
 	go relay.Run(ctx)
+
+	if err := appkafka.Start(ctx, kafkaBrokers, consumerGroupID, statusSubscriptions(NewStatusHandler(ordersRepo))); err != nil {
+		log.Fatalf("order-service: %v", err)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", healthHandler)

@@ -106,7 +106,7 @@ For webhooks, port forward `svc/payment-service` on 8082 and point `stripe liste
 
 ## What each service does
 
-**Order Service** takes the order, writes it to Postgres, and publishes `order.created`. It never waits on Kafka, Stripe, or anything else, the request returns as soon as Postgres commits.
+**Order Service** takes the order, writes it to Postgres, and publishes `order.created`. It never waits on Kafka, Stripe, or anything else, the request returns as soon as Postgres commits. It also consumes `payment.completed`, `payment.failed`, `payment.refunded` and `inventory.failed` to keep the order's status current, so `GET /orders/{id}` shows what happened.
 
 **Inventory Service** consumes `order.created`, deducts stock, and publishes `inventory.deducted` with the amount, or `inventory.failed` if there is none. It also consumes `payment.failed` and `order.cancelled` to put stock back, but only for an order that actually deducted it, and only once, that's the saga compensation piece, no central coordinator, each service just reacts to events on its own.
 
@@ -117,6 +117,14 @@ For webhooks, port forward `svc/payment-service` on 8082 and point `stripe liste
 **The outbox pattern, everywhere.** Any time a service needs to write to its own database and also tell Kafka about it, those two things can't be one atomic operation over the network. So instead, the write and an "event to publish" row go into the same Postgres transaction, and a background relay goroutine picks up unpublished rows and sends them to Kafka, retrying forever if it needs to. Found and fixed a real bug here: multiple services' relays polling the same shared table raced and could publish the same event twice. Fixed with `SELECT ... FOR UPDATE SKIP LOCKED` so concurrent relays split the work instead of colliding.
 
 **The server sets the price.** `POST /orders` takes a product, not an amount. Order Service looks the price up in its own `prices` table and returns 404 for an unknown product, so a client cannot choose what it is charged. Prices live in Order Service rather than Inventory's `products` table to keep services out of each other's tables.
+
+**Order status follows the events, and only forward.** An order is `pending`, then `paid` or `failed`. A `pending` or `paid` order can be cancelled, and a paid one is refunded by Payment Service, ending `refunded` once Stripe confirms. Every status change is an `UPDATE ... WHERE status IN (...)`, so a duplicate or late event, such as `payment.completed` arriving after a cancel, finds the order already past that state and changes nothing. No `processed_events` row is needed for these.
+
+```
+pending --payment.completed--> paid --cancel--> cancelled --payment.refunded--> refunded
+   |                                                ^
+   |--payment.failed / inventory.failed--> failed   |--cancel (from pending)
+```
 
 **Reserve, then charge.** Payment Service charges on `inventory.deducted`, not `order.created`, so a customer is never charged for stock that does not exist. The alternative was charging in parallel and refunding on `inventory.failed`, which costs a refund and a window where the money is taken. Inventory records each deduction in `stock_reservations`, so a cancel restocks only an order that deducted, and a cancel that overtakes `order.created` stops the deduction. Payment's parallelism is now capped by the partitions of `inventory.deducted`, which is 12.
 

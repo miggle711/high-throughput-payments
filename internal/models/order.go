@@ -13,6 +13,7 @@ const (
 	OrderStatusPaid      OrderStatus = "paid"
 	OrderStatusFailed    OrderStatus = "failed"
 	OrderStatusCancelled OrderStatus = "cancelled"
+	OrderStatusRefunded  OrderStatus = "refunded"
 )
 
 type Order struct {
