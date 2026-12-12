@@ -147,8 +147,8 @@ func (h *OrderHandler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to cancel order")
 		return
 	}
-	if existing.Status != models.OrderStatusPending {
-		writeError(w, http.StatusConflict, "order is not pending and cannot be cancelled")
+	if !cancellable(existing.Status) {
+		writeError(w, http.StatusConflict, "order cannot be cancelled in status "+string(existing.Status))
 		return
 	}
 
@@ -159,11 +159,11 @@ func (h *OrderHandler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 
-	order, err := h.repo.CancelPending(ctx, tx, id)
-	if errors.Is(err, db.ErrOrderNotCancellable) {
-		// Lost a race with another writer (e.g. Payment Service just marked
-		// this order paid) between the check above and this update.
-		writeError(w, http.StatusConflict, "order is not pending and cannot be cancelled")
+	order, err := h.repo.Transition(ctx, tx, id, models.OrderStatusCancelled, models.OrderStatusPending, models.OrderStatusPaid)
+	if errors.Is(err, db.ErrTransitionRejected) {
+		// Lost a race with another writer (e.g. a payment failure just
+		// marked this order failed) between the check above and this update.
+		writeError(w, http.StatusConflict, "order cannot be cancelled")
 		return
 	}
 	if err != nil {
@@ -183,6 +183,12 @@ func (h *OrderHandler) CancelOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, order)
+}
+
+// cancellable reports whether an order in status can still be cancelled. A
+// paid order can: the cancel makes Payment Service refund it.
+func cancellable(status models.OrderStatus) bool {
+	return status == models.OrderStatusPending || status == models.OrderStatusPaid
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

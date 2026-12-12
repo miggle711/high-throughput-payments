@@ -13,7 +13,7 @@ import (
 )
 
 var ErrOrderNotFound = errors.New("order not found")
-var ErrOrderNotCancellable = errors.New("order is not in a cancellable state")
+var ErrTransitionRejected = errors.New("order is missing or not in a state that allows this change")
 
 type OrdersRepo struct {
 	pool *pgxpool.Pool
@@ -49,27 +49,33 @@ func (r *OrdersRepo) BeginTx(ctx context.Context) (pgx.Tx, error) {
 	return r.pool.Begin(ctx)
 }
 
-// CancelPending transitions o to cancelled within tx, but only if it is
-// still pending. The WHERE status = 'pending' guard makes this safe under
-// a concurrent transition, for example the order being marked paid by
-// Payment Service at the same moment: whichever write commits first wins,
-// and the other correctly fails with ErrOrderNotCancellable instead of
-// silently overwriting a state it never saw.
-func (r *OrdersRepo) CancelPending(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*models.Order, error) {
+// Transition moves an order to `to` within tx, but only if its current
+// status is one of `from`. The WHERE guard makes every status change safe
+// under concurrency and out of order delivery: an event that arrives late,
+// or twice, finds the order already past `from` and changes nothing, and two
+// concurrent writers cannot overwrite a state they never saw. It returns
+// ErrTransitionRejected when no row matched, whether the order is missing or
+// in another state.
+func (r *OrdersRepo) Transition(ctx context.Context, tx pgx.Tx, id uuid.UUID, to models.OrderStatus, from ...models.OrderStatus) (*models.Order, error) {
 	const q = `
 		UPDATE orders
 		SET status = $1
-		WHERE id = $2 AND status = $3
+		WHERE id = $2 AND status = ANY($3)
 		RETURNING id, user_id, product_id, amount, status, created_at`
 
+	states := make([]string, len(from))
+	for i, f := range from {
+		states[i] = string(f)
+	}
+
 	var o models.Order
-	err := tx.QueryRow(ctx, q, models.OrderStatusCancelled, id, models.OrderStatusPending).
+	err := tx.QueryRow(ctx, q, to, id, states).
 		Scan(&o.ID, &o.UserID, &o.ProductID, &o.Amount, &o.Status, &o.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrOrderNotCancellable
+		return nil, ErrTransitionRejected
 	}
 	if err != nil {
-		return nil, fmt.Errorf("orders_repo: cancel_pending: %w", err)
+		return nil, fmt.Errorf("orders_repo: transition: %w", err)
 	}
 	return &o, nil
 }
