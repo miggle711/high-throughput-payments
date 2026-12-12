@@ -18,7 +18,7 @@ import (
 const (
 	shutdownTimeout     = 10 * time.Second
 	consumerGroupID     = "inventory-service"
-	deductedTopicParts  = 3
+	deductedTopicParts  = outbox.InventoryDeductedPartitions
 	failedTopicParts    = 3
 	restockedTopicParts = 3
 )
@@ -39,9 +39,10 @@ func main() {
 	defer pool.Close()
 
 	productsRepo := db.NewProductsRepo()
+	reservationsRepo := db.NewReservationsRepo()
 	processedEventsRepo := db.NewProcessedEventsRepo()
 	outboxRepo := db.NewOutboxRepo(pool)
-	inventoryHandler := NewInventoryHandler(pool, productsRepo, processedEventsRepo, outboxRepo, consumerGroupID)
+	inventoryHandler := NewInventoryHandler(pool, productsRepo, reservationsRepo, processedEventsRepo, outboxRepo, consumerGroupID)
 
 	kafkaBrokers := strings.Split(envOr("KAFKA_BROKERS", "localhost:9092"), ",")
 

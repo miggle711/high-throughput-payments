@@ -8,11 +8,14 @@ import (
 )
 
 const (
-	// OrderCreatedPartitions caps how many Payment Service instances can
-	// charge in parallel, since a partition has one consumer per group.
-	// EnsureTopic does not resize an existing topic, see the README.
+	// OrderCreatedPartitions caps how many Inventory Service instances can
+	// deduct stock in parallel, since a partition has one consumer per group.
 	OrderCreatedPartitions = 12
-	DefaultPartitions      = 3
+	// InventoryDeductedPartitions caps how many Payment Service instances can
+	// charge in parallel, since it charges on inventory.deducted.
+	// EnsureTopic does not resize an existing topic, see the README.
+	InventoryDeductedPartitions = 12
+	DefaultPartitions           = 3
 )
 
 // EnsureTopic creates topic if it doesn't already exist. Kafka topic

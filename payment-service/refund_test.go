@@ -173,7 +173,7 @@ func TestCancelBeforeWebhook_WebhookRefunds(t *testing.T) {
 }
 
 // Ordering 3: the cancel arrives before any charge exists, so the later
-// order.created must not charge. stripe is nil in the fixture, so reaching
+// inventory.deducted must not charge. stripe is nil in the fixture, so reaching
 // the charge call would panic.
 func TestCancelBeforeCharge_SkipsCharge(t *testing.T) {
 	f := newFixture(t)
@@ -181,9 +181,9 @@ func TestCancelBeforeCharge_SkipsCharge(t *testing.T) {
 
 	f.cancel(t, orderID)
 
-	body, _ := json.Marshal(orderCreatedEvent{OrderID: orderID.String(), UserID: 1, ProductID: "p", Amount: 1000})
-	if err := f.payment.HandleOrderCreated(context.Background(), kafka.Message{Value: body}); err != nil {
-		t.Fatalf("handle order.created: %v", err)
+	body, _ := json.Marshal(inventoryDeductedEvent{OrderID: orderID.String(), ProductID: "p", Amount: 1000})
+	if err := f.payment.HandleInventoryDeducted(context.Background(), kafka.Message{Value: body}); err != nil {
+		t.Fatalf("handle inventory.deducted: %v", err)
 	}
 
 	var n int

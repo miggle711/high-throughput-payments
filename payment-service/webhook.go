@@ -104,7 +104,7 @@ func (h *WebhookHandler) HandleStripeWebhook(w http.ResponseWriter, r *http.Requ
 	orderID, productID, err := h.payments.UpdateStatusByIntentID(ctx, tx, pi.ID, status)
 	if errors.Is(err, db.ErrPaymentNotFound) {
 		if hasOrder {
-			charged, err := h.processedEvents.IsProcessed(ctx, tx, metaOrderID, orderCreatedTopic, consumerGroupID)
+			charged, err := h.processedEvents.IsProcessed(ctx, tx, metaOrderID, inventoryDeductedTopic, consumerGroupID)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "failed to process webhook")
 				return

@@ -45,22 +45,33 @@ type inventoryEvent struct {
 	ProductID string `json:"product_id"`
 }
 
+// inventoryDeductedEvent also carries the amount, since Payment Service
+// charges on this event and has no other source for it.
+type inventoryDeductedEvent struct {
+	OrderID   string `json:"order_id"`
+	ProductID string `json:"product_id"`
+	Amount    int64  `json:"amount"`
+}
+
 type InventoryHandler struct {
 	pool            *pgxpool.Pool
 	products        *db.ProductsRepo
+	reservations    *db.ReservationsRepo
 	processedEvents *db.ProcessedEventsRepo
 	outbox          *db.OutboxRepo
 	consumerGroupID string
 }
 
-func NewInventoryHandler(pool *pgxpool.Pool, products *db.ProductsRepo, processedEvents *db.ProcessedEventsRepo, outbox *db.OutboxRepo, consumerGroupID string) *InventoryHandler {
-	return &InventoryHandler{pool: pool, products: products, processedEvents: processedEvents, outbox: outbox, consumerGroupID: consumerGroupID}
+func NewInventoryHandler(pool *pgxpool.Pool, products *db.ProductsRepo, reservations *db.ReservationsRepo, processedEvents *db.ProcessedEventsRepo, outbox *db.OutboxRepo, consumerGroupID string) *InventoryHandler {
+	return &InventoryHandler{pool: pool, products: products, reservations: reservations, processedEvents: processedEvents, outbox: outbox, consumerGroupID: consumerGroupID}
 }
 
 // HandleOrderCreated deducts stock for the order's product and records an
-// inventory.deducted (or inventory.failed) outbox event. Safe to call more
-// than once for the same order since processedEvents.MarkProcessed skips
-// any order already handled.
+// inventory.deducted (or inventory.failed) outbox event. Payment Service
+// charges only on inventory.deducted, so an order without stock is never
+// charged. An order cancelled before it got here deducts nothing and
+// publishes nothing. Safe to call more than once for the same order since
+// processedEvents.MarkProcessed skips any order already handled.
 func (h *InventoryHandler) HandleOrderCreated(ctx context.Context, msg kafka.Message) error {
 	var event orderCreatedEvent
 	if err := json.Unmarshal(msg.Value, &event); err != nil {
@@ -87,14 +98,34 @@ func (h *InventoryHandler) HandleOrderCreated(ctx context.Context, msg kafka.Mes
 		return nil
 	}
 
-	outEvent := inventoryEvent{OrderID: event.OrderID, ProductID: event.ProductID}
+	reserved, err := h.reservations.Reserve(ctx, tx, orderID)
+	if err != nil {
+		return fmt.Errorf("inventory_handler: %w", err)
+	}
+	if !reserved {
+		// Cancelled before this event arrived. Committing keeps the
+		// processed_events mark so redelivery stays a no-op.
+		log.Printf("inventory: order %s already released, not deducting", event.OrderID)
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("inventory_handler: commit: %w", err)
+		}
+		return nil
+	}
+
+	var outEvent any = inventoryEvent{OrderID: event.OrderID, ProductID: event.ProductID}
 	outboxType := inventoryDeductedType
 
 	deductErr := h.products.DeductStock(ctx, tx, event.ProductID)
-	if errors.Is(deductErr, db.ErrInsufficientStock) {
+	switch {
+	case errors.Is(deductErr, db.ErrInsufficientStock):
 		outboxType = inventoryFailedType
-	} else if deductErr != nil {
+		if err := h.reservations.Forget(ctx, tx, orderID); err != nil {
+			return fmt.Errorf("inventory_handler: %w", err)
+		}
+	case deductErr != nil:
 		return fmt.Errorf("inventory_handler: deduct stock: %w", deductErr)
+	default:
+		outEvent = inventoryDeductedEvent{OrderID: event.OrderID, ProductID: event.ProductID, Amount: event.Amount}
 	}
 
 	if err := h.outbox.Insert(ctx, tx, outboxType, event.OrderID, outboxType, outEvent); err != nil {
@@ -111,7 +142,9 @@ func (h *InventoryHandler) HandleOrderCreated(ctx context.Context, msg kafka.Mes
 
 // HandleCompensation restocks the product for an order whose payment
 // failed or was cancelled, and records an inventory.restocked outbox
-// event. eventType identifies which topic triggered this so the
+// event. It restocks only if the order deducted stock and has not been
+// restocked already, so an order that was out of stock, or that gets both
+// payment.failed and order.cancelled, never adds a unit that did not exist. eventType identifies which topic triggered this so the
 // idempotency key (order_id, event_type, consumer_group) is distinct per
 // topic, even though the handling logic is identical either way.
 func (h *InventoryHandler) HandleCompensation(eventType string) func(ctx context.Context, msg kafka.Message) error {
@@ -138,6 +171,18 @@ func (h *InventoryHandler) HandleCompensation(eventType string) func(ctx context
 		}
 		if !isNew {
 			log.Printf("inventory: %s for order %s already processed, skipping", eventType, event.OrderID)
+			return nil
+		}
+
+		owed, err := h.reservations.Release(ctx, tx, orderID)
+		if err != nil {
+			return fmt.Errorf("inventory_handler: %w", err)
+		}
+		if !owed {
+			log.Printf("inventory: %s for order %s holds no stock, not restocking", eventType, event.OrderID)
+			if err := tx.Commit(ctx); err != nil {
+				return fmt.Errorf("inventory_handler: commit: %w", err)
+			}
 			return nil
 		}
 
