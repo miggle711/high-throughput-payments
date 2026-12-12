@@ -65,7 +65,7 @@ Try it:
 ```bash
 curl -X POST localhost:8080/orders \
   -H "Content-Type: application/json" \
-  -d '{"user_id": 1, "product_id": "iphone", "amount": 999}'
+  -d '{"user_id": 1, "product_id": "iphone"}'
 
 curl localhost:8080/orders/<order_id>
 curl -X POST localhost:8080/orders/<order_id>/cancel
@@ -116,6 +116,8 @@ For webhooks, port forward `svc/payment-service` on 8082 and point `stripe liste
 ## Design decisions I made
 
 **The outbox pattern, everywhere.** Any time a service needs to write to its own database and also tell Kafka about it, those two things can't be one atomic operation over the network. So instead, the write and an "event to publish" row go into the same Postgres transaction, and a background relay goroutine picks up unpublished rows and sends them to Kafka, retrying forever if it needs to. Found and fixed a real bug here: multiple services' relays polling the same shared table raced and could publish the same event twice. Fixed with `SELECT ... FOR UPDATE SKIP LOCKED` so concurrent relays split the work instead of colliding.
+
+**The server sets the price.** `POST /orders` takes a product, not an amount. Order Service looks the price up in its own `prices` table and returns 404 for an unknown product, so a client cannot choose what it is charged. Prices live in Order Service rather than Inventory's `products` table to keep services out of each other's tables.
 
 **UUIDv7 for order IDs**, not sequential integers. Sequential IDs leak your order volume to anyone who's curious. UUIDv7 is unguessable but still roughly sorted by creation time, so you don't have to worry about the index fragmentation cost a fully random UUIDv4 would cost us.
 

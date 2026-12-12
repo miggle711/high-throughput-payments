@@ -19,16 +19,18 @@ const (
 type OrderHandler struct {
 	repo   *db.OrdersRepo
 	outbox *db.OutboxRepo
+	prices *db.PricesRepo
 }
 
-func NewOrderHandler(repo *db.OrdersRepo, outbox *db.OutboxRepo) *OrderHandler {
-	return &OrderHandler{repo: repo, outbox: outbox}
+func NewOrderHandler(repo *db.OrdersRepo, outbox *db.OutboxRepo, prices *db.PricesRepo) *OrderHandler {
+	return &OrderHandler{repo: repo, outbox: outbox, prices: prices}
 }
 
+// createOrderRequest has no amount: the price comes from the prices table.
+// An amount sent by the client is ignored.
 type createOrderRequest struct {
 	UserID    int64  `json:"user_id"`
 	ProductID string `json:"product_id"`
-	Amount    int64  `json:"amount"`
 }
 
 type orderCreatedEvent struct {
@@ -50,16 +52,9 @@ func (h *OrderHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.UserID <= 0 || req.ProductID == "" || req.Amount <= 0 {
-		writeError(w, http.StatusBadRequest, "user_id, product_id, and amount are required")
+	if req.UserID <= 0 || req.ProductID == "" {
+		writeError(w, http.StatusBadRequest, "user_id and product_id are required")
 		return
-	}
-
-	order := &models.Order{
-		UserID:    req.UserID,
-		ProductID: req.ProductID,
-		Amount:    req.Amount,
-		Status:    models.OrderStatusPending,
 	}
 
 	ctx := r.Context()
@@ -70,6 +65,23 @@ func (h *OrderHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx) // does nothing if Commit already succeeded
+
+	price, err := h.prices.Get(ctx, tx, req.ProductID)
+	if errors.Is(err, db.ErrProductNotFound) {
+		writeError(w, http.StatusNotFound, "product not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create order")
+		return
+	}
+
+	order := &models.Order{
+		UserID:    req.UserID,
+		ProductID: req.ProductID,
+		Amount:    price,
+		Status:    models.OrderStatusPending,
+	}
 
 	if err := h.repo.Create(ctx, tx, order); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create order")
