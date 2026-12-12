@@ -21,6 +21,10 @@ import (
 const (
 	inventoryDeductedTopic = "inventory.deducted"
 	orderCancelledTopic    = "order.cancelled"
+
+	// legacyChargeTopic is what Payment Service charged on before it moved to
+	// inventory.deducted. Orders it handled must not be charged again.
+	legacyChargeTopic = "order.created"
 )
 
 // inventoryDeductedEvent is what Payment Service charges on: stock is
@@ -100,6 +104,28 @@ func (h *PaymentHandler) HandleInventoryDeducted(ctx context.Context, msg kafka.
 			return fmt.Errorf("payment_handler: commit: %w", err)
 		}
 		return nil
+	}
+
+	// A consumer group that subscribes to a topic starts from its first
+	// message, so the backlog of inventory.deducted replays orders the old
+	// handler already charged or declined. Skip them.
+	handled, err := h.processedEvents.IsProcessed(ctx, tx, orderID, legacyChargeTopic, h.consumerGroupID)
+	if err != nil {
+		return fmt.Errorf("payment_handler: %w", err)
+	}
+	if handled {
+		log.Printf("payment: order %s was handled before the move to inventory.deducted, skipping", event.OrderID)
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("payment_handler: commit: %w", err)
+		}
+		return nil
+	}
+
+	// Messages already on inventory.deducted when this consumer started were
+	// written before it carried an amount. Charging one would send Stripe a
+	// zero amount, so send it to the dead letter topic instead.
+	if event.Amount <= 0 {
+		return appkafka.Permanent(fmt.Errorf("payment_handler: inventory.deducted for order %s has no amount", event.OrderID))
 	}
 
 	pi, stripeErr := h.stripe.CreateAndConfirmPaymentIntent(ctx, event.Amount, event.OrderID)

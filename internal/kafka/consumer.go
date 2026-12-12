@@ -26,6 +26,11 @@ func Permanent(err error) error {
 	return fmt.Errorf("%w: %w", errPermanent, err)
 }
 
+// IsPermanent reports whether err was marked with Permanent.
+func IsPermanent(err error) bool {
+	return errors.Is(err, errPermanent)
+}
+
 const (
 	initialBackoff = time.Second
 	maxBackoff     = 30 * time.Second

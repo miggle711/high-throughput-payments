@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/segmentio/kafka-go"
 	"github.com/stripe/stripe-go/v83"
+
+	appkafka "github.com/mvar0010/high-throughput-payments/internal/kafka"
 )
 
 type fakeCharger struct{ err error }
@@ -95,5 +97,47 @@ func TestSubscriptions_ChargeOnlyAfterInventoryDeducted(t *testing.T) {
 	}
 	if topics["order.created"] {
 		t.Error("subscribed to order.created, which would charge orders without stock")
+	}
+}
+
+// The first start on the new topic replays its backlog. Orders the old
+// handler charged or declined under order.created must not be charged again.
+// stripe is nil in this fixture, so reaching the charge call would panic.
+func TestReplayedLegacyOrder_IsNotChargedAgain(t *testing.T) {
+	f := newFixture(t)
+	orderID := uuid.New()
+	ctx := context.Background()
+
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.payment.processedEvents.MarkProcessed(ctx, tx, orderID, "order.created", "payment-service"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.payment.HandleInventoryDeducted(ctx, inventoryDeducted(t, orderID)); err != nil {
+		t.Fatalf("handle inventory.deducted: %v", err)
+	}
+	if got := f.paymentRows(t, orderID); got != 0 {
+		t.Errorf("payment rows = %d, want 0", got)
+	}
+}
+
+// Messages written before the event carried an amount must go to the dead
+// letter topic, not charge Stripe zero.
+func TestMissingAmount_IsPermanent(t *testing.T) {
+	f := newFixture(t)
+	body, _ := json.Marshal(map[string]string{"order_id": uuid.NewString(), "product_id": "iphone"})
+
+	err := f.payment.HandleInventoryDeducted(context.Background(), kafka.Message{Value: body})
+	if err == nil {
+		t.Fatal("want an error, got nil")
+	}
+	if !appkafka.IsPermanent(err) {
+		t.Errorf("error is not permanent, so the consumer would retry it forever: %v", err)
 	}
 }
